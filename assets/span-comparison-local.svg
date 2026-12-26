@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" font-family="sans-serif">
+<rect width="960" height="440" fill="#f6f8fa"/>
+<text x="30" y="40" font-size="20" font-weight="bold" fill="#1f2328">Correction Amnesia — before / after span plan</text>
+<rect x="30" y="70" width="430" height="300" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="50" y="102" font-size="17" font-weight="bold" fill="#1f2328">before: correction-amnesia-before (3 spans)</text>
+<rect x="50" y="122" width="390" height="52" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+<text x="66" y="145" font-size="15" font-family="monospace" fill="#1f2328">gen_ai.invoke_agent</text>
+<text x="66" y="164" font-size="13" fill="#57606a">transaction</text>
+<rect x="50" y="186" width="390" height="52" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+<text x="66" y="209" font-size="15" font-family="monospace" fill="#1f2328">memory.write</text>
+<text x="66" y="228" font-size="13" fill="#57606a">status=ok — correction stored</text>
+<rect x="50" y="250" width="390" height="52" rx="8" fill="#ffebe9" stroke="#cf222e" stroke-dasharray="6 4"/>
+<text x="66" y="273" font-size="15" font-family="monospace" fill="#1f2328">memory.retrieval — ABSENT</text>
+<text x="66" y="292" font-size="13" fill="#57606a">miss emits no span: the bug signature</text>
+<rect x="50" y="314" width="390" height="52" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+<text x="66" y="337" font-size="15" font-family="monospace" fill="#1f2328">gen_ai.chat</text>
+<text x="66" y="356" font-size="13" fill="#57606a">answer=old@example.test (source=stale_default)</text>
+<rect x="500" y="70" width="430" height="300" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="520" y="102" font-size="17" font-weight="bold" fill="#1f2328">after: correction-amnesia-after (4 spans)</text>
+<rect x="520" y="122" width="390" height="52" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+<text x="536" y="145" font-size="15" font-family="monospace" fill="#1f2328">gen_ai.invoke_agent</text>
+<text x="536" y="164" font-size="13" fill="#57606a">transaction</text>
+<rect x="520" y="186" width="390" height="52" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+<text x="536" y="209" font-size="15" font-family="monospace" fill="#1f2328">memory.write</text>
+<text x="536" y="228" font-size="13" fill="#57606a">status=ok — correction stored</text>
+<rect x="520" y="250" width="390" height="52" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+<text x="536" y="273" font-size="15" font-family="monospace" fill="#1f2328">memory.retrieval</text>
+<text x="536" y="292" font-size="13" fill="#57606a">status=hit — receipt verified</text>
+<rect x="520" y="314" width="390" height="52" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+<text x="536" y="337" font-size="15" font-family="monospace" fill="#1f2328">gen_ai.chat</text>
+<text x="536" y="356" font-size="13" fill="#57606a">answer=new@example.test (source=correction)</text>
+<text x="30" y="408" font-size="13" fill="#57606a">Total 7 spans including both transactions. Local diagram generated from code (python3 -m src.span_table) — not a Sentry screenshot.</text>
+</svg>
