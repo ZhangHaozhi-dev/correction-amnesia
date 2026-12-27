@@ -112,9 +112,9 @@ def run_performance(iterations: int = 2000) -> dict:
         perf[mode] = {
             "median_us": round(statistics.median(samples), 2),
             "p95_us": round(sorted(samples)[int(0.95 * len(samples))], 2),
-            "spans_per_case": spans_per_case,
-            "input_tokens_standin": 42,
-            "output_tokens_standin": 8,
+            "local_recorder_spans_per_case": spans_per_case,
+            "input_tokens_standin": 120,
+            "output_tokens_standin": 50,
             "cost_usd": 0.0,
         }
     return perf

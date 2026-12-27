@@ -269,8 +269,8 @@ class MemoryAgent:
             "gen_ai.chat",
             session_id,
             model="local-stand-in",
-            input_tokens=42,
-            output_tokens=8,
+            input_tokens=120,
+            output_tokens=50,
             source=source,
         )
         return {"value": value, "source": source, "refused": False}
@@ -293,7 +293,7 @@ class MemoryAgent:
             "gen_ai.chat",
             session_id,
             model="local-stand-in",
-            input_tokens=42,
+            input_tokens=120,
             output_tokens=0,
             source="refused",
             reason=reason,

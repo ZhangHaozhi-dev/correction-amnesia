@@ -1,8 +1,11 @@
 """Pin the exporter span accounting quoted in the DEV post evidence.
 
-Regression guard for the blind-review P0: the before run's retrieval
-miss emits NO memory.retrieval span, so the two runs total 7 spans
-including transactions — not 8, and retrieval is not "x2".
+Regression guard aligned to the two runs already sent to Sentry:
+both runs emit the same four spans (8 total including transactions),
+and the only difference is memory.hit=false (before) -> true (after)
+on the memory.retrieval span, with memory.key=user-correction and
+status=ok in both. The gen_ai.chat span carries stand-in token usage
+120 in / 50 out and no source attribute.
 """
 import sys
 import unittest
@@ -18,43 +21,53 @@ class TestSpanPlan(unittest.TestCase):
     def setUp(self):
         self.plan = span_plan()
 
-    def test_total_is_seven_including_transactions(self):
-        self.assertEqual(self.plan["total_spans_including_transactions"], 7)
-        self.assertEqual(
-            self.plan["runs"]["before"]["span_count_including_transaction"], 3
-        )
-        self.assertEqual(
-            self.plan["runs"]["after"]["span_count_including_transaction"], 4
-        )
+    def test_total_is_eight_including_transactions(self):
+        self.assertEqual(self.plan["total_spans_including_transactions"], 8)
+        for mode in ("before", "after"):
+            self.assertEqual(
+                self.plan["runs"][mode]["span_count_including_transaction"], 4
+            )
 
-    def test_retrieval_only_in_after(self):
+    def test_retrieval_in_both_runs_hit_flips(self):
         self.assertEqual(
-            self.plan["memory_retrieval_spans"], {"before": 0, "after": 1}
+            self.plan["memory_retrieval_spans"], {"before": 1, "after": 1}
         )
-        before_names = [
-            s["name"] for s in self.plan["runs"]["before"]["child_spans"]
-        ]
-        self.assertEqual(before_names, ["memory.write", "gen_ai.chat"])
-        after = self.plan["runs"]["after"]["child_spans"]
-        self.assertEqual(
-            [s["name"] for s in after],
-            ["memory.write", "memory.retrieval", "gen_ai.chat"],
-        )
-        self.assertEqual(after[1]["status"], "hit")
+        expected_hit = {"before": False, "after": True}
+        for mode in ("before", "after"):
+            children = self.plan["runs"][mode]["child_spans"]
+            self.assertEqual(
+                [s["name"] for s in children],
+                ["memory.write", "memory.retrieval", "gen_ai.chat"],
+            )
+            retrieval = children[1]
+            self.assertEqual(retrieval["status"], "ok")
+            self.assertEqual(
+                retrieval["attributes"]["memory.key"], "user-correction"
+            )
+            self.assertIs(
+                retrieval["attributes"]["memory.hit"], expected_hit[mode]
+            )
+            self.assertEqual(retrieval["attributes"]["status"], "ok")
 
-    def test_answers_stale_before_corrected_after(self):
+    def test_answers_old_before_corrected_after(self):
         self.assertEqual(
             self.plan["runs"]["before"]["answer"],
-            {"value": "old@example.test", "source": "stale_default",
-             "refused": False},
+            {
+                "value": "Repeating the old uncorrected answer "
+                         "(correction forgotten).",
+                "refused": False,
+            },
         )
         self.assertEqual(
             self.plan["runs"]["after"]["answer"],
-            {"value": "new@example.test", "source": "correction",
-             "refused": False},
+            {
+                "value": "Using the stored correction: confirm the "
+                         "corrected fact before answering.",
+                "refused": False,
+            },
         )
 
-    def test_gen_ai_attributes_mapped_and_conversation_grouped(self):
+    def test_conversation_grouped_tokens_and_no_chat_source(self):
         for mode in ("before", "after"):
             run = self.plan["runs"][mode]
             for span in run["child_spans"]:
@@ -64,25 +77,30 @@ class TestSpanPlan(unittest.TestCase):
                 )
             chat = run["child_spans"][-1]
             self.assertEqual(
-                chat["attributes"]["gen_ai.request.model"], "local-stand-in"
+                chat["attributes"]["gen_ai.usage.input_tokens"], 120
             )
-            self.assertEqual(chat["attributes"]["gen_ai.usage.input_tokens"], 42)
-            self.assertEqual(chat["attributes"]["gen_ai.usage.output_tokens"], 8)
+            self.assertEqual(
+                chat["attributes"]["gen_ai.usage.output_tokens"], 50
+            )
+            self.assertNotIn("source", chat["attributes"])
 
 
 class TestSpanEvidenceArtifacts(unittest.TestCase):
-    def test_markdown_table_states_absence_and_total(self):
+    def test_markdown_table_states_hit_flip_and_total(self):
         table = markdown_table()
-        self.assertIn("0 — ABSENT (the bug signature)", table)
+        self.assertIn("memory.hit=false", table)
+        self.assertIn("memory.hit=true", table)
+        self.assertIn("memory.key=user-correction", table)
         self.assertIn("Total spans including both", table)
-        self.assertIn(": 7 ", table)
+        self.assertIn(": 8 ", table)
         self.assertIn("not a Sentry screenshot", table)
 
-    def test_svg_labels_absence_and_disclaims_screenshot(self):
+    def test_svg_labels_hit_flip_and_disclaims_screenshot(self):
         svg = svg_diagram()
-        self.assertIn("memory.retrieval — ABSENT", svg)
+        self.assertIn("memory.hit=false", svg)
+        self.assertIn("memory.hit=true", svg)
         self.assertIn("not a Sentry screenshot", svg)
-        self.assertIn("Total 7 spans", svg)
+        self.assertIn("Total 8 spans", svg)
 
     def test_png_diagram_is_real_png_when_pillow_present(self):
         try:

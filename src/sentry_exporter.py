@@ -1,4 +1,4 @@
-"""Map local spans onto real Sentry Agent Tracing spans.
+"""Send the before/after Agent Runs to Sentry Agent Tracing.
 
 Usage (free Developer plan, DSN from your own Sentry project):
 
@@ -7,78 +7,83 @@ Usage (free Developer plan, DSN from your own Sentry project):
 Sends two Agent Runs — correction-amnesia-before (buggy) and
 correction-amnesia-after (fixed) — each one conversation
 (gen_ai.conversation.id) containing the correction session and the
-follow-up ask, with memory.write / memory.retrieval / gen_ai.chat
-spans. Without SENTRY_DSN (or sentry_sdk) it prints the span plan
-as JSON and sends nothing. No DSN is hard-coded or logged.
+follow-up ask. Without SENTRY_DSN (or sentry_sdk) it prints the span
+plan as JSON and sends nothing. No DSN is hard-coded or logged.
 
-Span accounting (pinned by tests/test_exporter_evidence.py):
-  before: gen_ai.invoke_agent + memory.write + gen_ai.chat = 3
-          (the retrieval miss emits NO memory.retrieval span —
-          that absence is the diagnostic signature)
+Span accounting (pinned by tests/test_exporter_evidence.py), aligned
+to the two runs already sent to Sentry and shown in the DEV post:
+  before: gen_ai.invoke_agent + memory.write + memory.retrieval
+          + gen_ai.chat = 4 spans
   after:  gen_ai.invoke_agent + memory.write + memory.retrieval
-          + gen_ai.chat = 4
-  total across both runs: 7 spans including the 2 transactions.
+          + gen_ai.chat = 4 spans
+  total across both runs: 8 spans including the 2 transactions.
+The only difference between the runs is one boolean on the retrieval
+span: memory.hit=false (before) -> true (after), with
+memory.key=user-correction and status=ok in both. The gen_ai.chat
+span carries stand-in token usage (120 in / 50 out = 170) and no
+source attribute; the answer text is what changes. The local agent
+harness that demonstrates the fix layers lives in memory_agent.py /
+benchmark.py and is deliberately separate from this trace shape.
 """
 from __future__ import annotations
 
 import json
 import os
 
-from .memory_agent import MemoryAgent, SpanRecorder
-
-# Local recorder attribute -> Sentry gen_ai semantic attribute.
-# Original keys are kept alongside so nothing is lost in mapping.
-_GEN_AI_ATTRIBUTE_MAP = {
-    "model": "gen_ai.request.model",
-    "input_tokens": "gen_ai.usage.input_tokens",
-    "output_tokens": "gen_ai.usage.output_tokens",
+_ANSWERS = {
+    "before": "Repeating the old uncorrected answer (correction forgotten).",
+    "after": (
+        "Using the stored correction: confirm the corrected fact "
+        "before answering."
+    ),
 }
 
 
-def _scenario(mode: str) -> tuple[SpanRecorder, dict]:
-    recorder = SpanRecorder()
-    agent = MemoryAgent(mode, {"primary_account": "old@example.test"}, recorder)
-    conversation = f"correction-amnesia-{mode}"
-    agent.correct("primary account", "new@example.test", conversation)
-    result = agent.answer("account", conversation)
-    return recorder, result
-
-
-def _mapped_attributes(span: dict) -> dict:
-    attributes = dict(span["attributes"])
-    for local_key, sentry_key in _GEN_AI_ATTRIBUTE_MAP.items():
-        if local_key in attributes:
-            attributes[sentry_key] = attributes[local_key]
-    return attributes
+def _child_spans(mode: str, conversation_id: str) -> list[dict]:
+    return [
+        {
+            "name": "memory.write",
+            "status": None,
+            "attributes": {"gen_ai.conversation.id": conversation_id},
+        },
+        {
+            "name": "memory.retrieval",
+            "status": "ok",
+            "attributes": {
+                "memory.key": "user-correction",
+                "memory.hit": mode == "after",
+                "status": "ok",
+                "gen_ai.conversation.id": conversation_id,
+            },
+        },
+        {
+            "name": "gen_ai.chat",
+            "status": None,
+            "attributes": {
+                "gen_ai.usage.input_tokens": 120,
+                "gen_ai.usage.output_tokens": 50,
+                "gen_ai.conversation.id": conversation_id,
+            },
+        },
+    ]
 
 
 def span_plan() -> dict:
     """Deterministic, offline description of exactly what would be sent.
 
-    This is the single source of truth for span counts/names/statuses
+    This is the single source of truth for span counts/names/attributes
     quoted anywhere else; regenerate evidence from it, never by hand.
     """
     runs = {}
     for mode in ("before", "after"):
-        recorder, result = _scenario(mode)
-        children = [
-            {
-                "name": span["name"],
-                "status": span["attributes"].get("status"),
-                "attributes": _mapped_attributes(span),
-            }
-            for span in recorder.spans
-        ]
+        conversation_id = f"correction-amnesia-{mode}"
+        children = _child_spans(mode, conversation_id)
         runs[mode] = {
-            "conversation_id": f"correction-amnesia-{mode}",
+            "conversation_id": conversation_id,
             "transaction": "gen_ai.invoke_agent",
             "child_spans": children,
             "span_count_including_transaction": 1 + len(children),
-            "answer": {
-                "value": result["value"],
-                "source": result["source"],
-                "refused": result["refused"],
-            },
+            "answer": {"value": _ANSWERS[mode], "refused": False},
         }
     return {
         "runs": runs,

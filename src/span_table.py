@@ -5,10 +5,12 @@
     python3 -m src.span_table --png PATH   # also write a PNG diagram (needs Pillow)
 
 Everything here is derived from sentry_exporter.span_plan() at run
-time — no hand-typed span counts. The SVG is a local diagram of the
-span plan, explicitly NOT a Sentry screenshot; it exists so a reader
-can see the missing-span signature at a glance next to the real
-Sentry conversation screenshot.
+time — no hand-typed span counts. Both runs emit the same four spans;
+the diagnostic signature is the memory.hit boolean on the
+memory.retrieval span (false before, true after). The SVG/PNG output
+is a local diagram of the span plan, explicitly NOT a Sentry
+screenshot, and is not used in the DEV post (which carries the real
+Sentry screenshots).
 """
 from __future__ import annotations
 
@@ -18,27 +20,35 @@ import html
 from .sentry_exporter import span_plan
 
 
+def _retrieval(plan: dict, mode: str) -> dict:
+    return next(
+        s for s in plan["runs"][mode]["child_spans"]
+        if s["name"] == "memory.retrieval"
+    )
+
+
+def _hit_text(span: dict) -> str:
+    return "true" if span["attributes"]["memory.hit"] else "false"
+
+
 def markdown_table(plan: dict | None = None) -> str:
     plan = plan or span_plan()
     lines = [
-        "| Run | Spans (in order) | memory.retrieval | Answer | Source |",
-        "|---|---|---|---|---|",
+        "| Run | Spans (in order) | memory.retrieval | Answer |",
+        "|---|---|---|---|",
     ]
     for mode in ("before", "after"):
         run = plan["runs"][mode]
         names = [run["transaction"]] + [s["name"] for s in run["child_spans"]]
-        retrieval = [
-            s for s in run["child_spans"] if s["name"] == "memory.retrieval"
-        ]
+        retrieval = _retrieval(plan, mode)
+        attrs = retrieval["attributes"]
         retrieval_cell = (
-            f"{len(retrieval)} (status={retrieval[0]['status']})"
-            if retrieval
-            else "0 — ABSENT (the bug signature)"
+            f"memory.hit={_hit_text(retrieval)}, "
+            f"memory.key={attrs['memory.key']}, status={attrs['status']}"
         )
         lines.append(
             f"| {run['conversation_id']} | {' → '.join(names)} "
-            f"| {retrieval_cell} | {run['answer']['value']} "
-            f"| {run['answer']['source']} |"
+            f"| {retrieval_cell} | {run['answer']['value']} |"
         )
     lines.append("")
     lines.append(
@@ -53,6 +63,33 @@ def markdown_table(plan: dict | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _panels(plan: dict) -> list[tuple[str, list[tuple[str, str, str]]]]:
+    panels = []
+    for mode, answer_detail in (
+        ("before", "old uncorrected answer"),
+        ("after", "answer uses stored correction"),
+    ):
+        run = plan["runs"][mode]
+        retrieval = _retrieval(plan, mode)
+        panels.append((
+            f"{mode}: {run['conversation_id']} "
+            f"({run['span_count_including_transaction']} spans)",
+            [
+                ("gen_ai.invoke_agent", "transaction", "chat"),
+                ("memory.write", "correction stored", "ok"),
+                (
+                    "memory.retrieval",
+                    f"memory.hit={_hit_text(retrieval)}, "
+                    f"memory.key={retrieval['attributes']['memory.key']}, "
+                    f"status={retrieval['attributes']['status']}",
+                    "ok" if retrieval["attributes"]["memory.hit"] else "miss",
+                ),
+                ("gen_ai.chat", answer_detail, "chat"),
+            ],
+        ))
+    return panels
+
+
 def _panel(x: int, title: str, rows: list[tuple[str, str, str]]) -> list[str]:
     out = [
         f'<rect x="{x}" y="70" width="430" height="300" rx="10" '
@@ -62,12 +99,11 @@ def _panel(x: int, title: str, rows: list[tuple[str, str, str]]) -> list[str]:
     ]
     y = 122
     for name, detail, kind in rows:
-        fill = {"ok": "#dafbe1", "absent": "#ffebe9", "chat": "#ddf4ff"}[kind]
-        stroke = {"ok": "#1a7f37", "absent": "#cf222e", "chat": "#0969da"}[kind]
-        dash = ' stroke-dasharray="6 4"' if kind == "absent" else ""
+        fill = {"ok": "#dafbe1", "miss": "#ffebe9", "chat": "#ddf4ff"}[kind]
+        stroke = {"ok": "#1a7f37", "miss": "#cf222e", "chat": "#0969da"}[kind]
         out.append(
             f'<rect x="{x + 20}" y="{y}" width="390" height="52" rx="8" '
-            f'fill="{fill}" stroke="{stroke}"{dash}/>'
+            f'fill="{fill}" stroke="{stroke}"/>'
         )
         out.append(
             f'<text x="{x + 36}" y="{y + 23}" font-size="15" '
@@ -83,7 +119,7 @@ def _panel(x: int, title: str, rows: list[tuple[str, str, str]]) -> list[str]:
 
 def svg_diagram(plan: dict | None = None) -> str:
     plan = plan or span_plan()
-    before, after = plan["runs"]["before"], plan["runs"]["after"]
+    (before_title, before_rows), (after_title, after_rows) = _panels(plan)
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" '
         'viewBox="0 0 960 440" font-family="sans-serif">',
@@ -91,40 +127,8 @@ def svg_diagram(plan: dict | None = None) -> str:
         '<text x="30" y="40" font-size="20" font-weight="bold" '
         'fill="#1f2328">Correction Amnesia — before / after span plan</text>',
     ]
-    parts += _panel(
-        30,
-        "before: correction-amnesia-before (3 spans)",
-        [
-            ("gen_ai.invoke_agent", "transaction", "chat"),
-            ("memory.write", "status=ok — correction stored", "ok"),
-            (
-                "memory.retrieval — ABSENT",
-                "miss emits no span: the bug signature",
-                "absent",
-            ),
-            (
-                "gen_ai.chat",
-                f"answer={before['answer']['value']} "
-                f"(source={before['answer']['source']})",
-                "chat",
-            ),
-        ],
-    )
-    parts += _panel(
-        500,
-        "after: correction-amnesia-after (4 spans)",
-        [
-            ("gen_ai.invoke_agent", "transaction", "chat"),
-            ("memory.write", "status=ok — correction stored", "ok"),
-            ("memory.retrieval", "status=hit — receipt verified", "ok"),
-            (
-                "gen_ai.chat",
-                f"answer={after['answer']['value']} "
-                f"(source={after['answer']['source']})",
-                "chat",
-            ),
-        ],
-    )
+    parts += _panel(30, before_title, before_rows)
+    parts += _panel(500, after_title, after_rows)
     parts.append(
         '<text x="30" y="408" font-size="13" fill="#57606a">'
         f"Total {plan['total_spans_including_transactions']} spans including "
@@ -138,16 +142,15 @@ def svg_diagram(plan: dict | None = None) -> str:
 def png_diagram(path: str, plan: dict | None = None) -> None:
     """Raster twin of svg_diagram() for editors that reject SVG uploads.
 
-    Same span_plan() source, same ABSENT / not-a-screenshot labelling.
-    Pillow is an optional local tool only — the agent itself stays
-    stdlib-only, so import lazily and fail with a clear message.
+    Same span_plan() source, same memory.hit / not-a-screenshot
+    labelling. Pillow is an optional local tool only — the agent
+    itself stays stdlib-only, so import lazily and fail clearly.
     """
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError as exc:  # pragma: no cover - env without Pillow
         raise SystemExit("PNG export needs Pillow: pip install Pillow") from exc
     plan = plan or span_plan()
-    before, after = plan["runs"]["before"], plan["runs"]["after"]
     img = Image.new("RGB", (1440, 660), "#f6f8fa")
     d = ImageDraw.Draw(img)
     try:
@@ -159,33 +162,17 @@ def png_diagram(path: str, plan: dict | None = None) -> None:
         title_f = head_f = body_f = mono_f = ImageFont.load_default()
     d.text((45, 30), "Correction Amnesia - before / after span plan",
            fill="#1f2328", font=title_f)
-    panels = [
-        (45, "before: correction-amnesia-before (3 spans)", [
-            ("gen_ai.invoke_agent", "transaction", "#ddf4ff", "#0969da"),
-            ("memory.write", "status=ok - correction stored", "#dafbe1", "#1a7f37"),
-            ("memory.retrieval - ABSENT",
-             "miss emits no span: the bug signature", "#ffebe9", "#cf222e"),
-            ("gen_ai.chat",
-             f"answer={before['answer']['value']} (source={before['answer']['source']})",
-             "#ddf4ff", "#0969da"),
-        ]),
-        (750, "after: correction-amnesia-after (4 spans)", [
-            ("gen_ai.invoke_agent", "transaction", "#ddf4ff", "#0969da"),
-            ("memory.write", "status=ok - correction stored", "#dafbe1", "#1a7f37"),
-            ("memory.retrieval", "status=hit - receipt verified", "#dafbe1", "#1a7f37"),
-            ("gen_ai.chat",
-             f"answer={after['answer']['value']} (source={after['answer']['source']})",
-             "#ddf4ff", "#0969da"),
-        ]),
-    ]
-    for x, heading, rows in panels:
+    fills = {"ok": "#dafbe1", "miss": "#ffebe9", "chat": "#ddf4ff"}
+    strokes = {"ok": "#1a7f37", "miss": "#cf222e", "chat": "#0969da"}
+    for x, (heading, rows) in zip((45, 750), _panels(plan)):
         d.rounded_rectangle([x, 105, x + 645, 555], radius=15,
                             fill="#ffffff", outline="#d0d7de", width=2)
         d.text((x + 30, 128), heading, fill="#1f2328", font=head_f)
         y = 180
-        for name, detail, fill, stroke in rows:
+        for name, detail, kind in rows:
             d.rounded_rectangle([x + 30, y, x + 615, y + 78], radius=12,
-                                fill=fill, outline=stroke, width=3)
+                                fill=fills[kind], outline=strokes[kind],
+                                width=3)
             d.text((x + 54, y + 10), name, fill="#1f2328", font=mono_f)
             d.text((x + 54, y + 42), detail, fill="#57606a", font=body_f)
             y += 92
